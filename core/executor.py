@@ -27,6 +27,7 @@ class ToolExecutor:
             "nuke", "nukescripts", "json", "math", "random",
             "time", "datetime", "re", "collections", "functools",
             "itertools", "copy",
+            "os", "glob", "pathlib",  # filesystem access for scanning shots/plates
         }
 
         # Dangerous module/function patterns to block (word-boundary safe)
@@ -38,6 +39,11 @@ class ToolExecutor:
             r"\beval\s*\(",     # eval() calls (exec is used by the engine itself)
             r"\bcompile\s*\(",
             r"\bgetattr\s*\(\s*__builtins__",
+            r"\bos\.remove\b",
+            r"\bos\.unlink\b",
+            r"\bos\.rmdir\b",
+            r"\bos\.removedirs\b",
+            r"\bos\.rename\b",
         ]
 
         # Ensure log directories exist
