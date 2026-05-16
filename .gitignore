@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Runtime logs — user-specific, regenerated at runtime
+logs/conversations/
+logs/executions/
+logs/tool_calls/
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS junk
+Thumbs.db
+.DS_Store
+Desktop.ini
+
+# Environment / secrets
+.env
+*.env
