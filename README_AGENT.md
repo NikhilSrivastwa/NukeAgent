@@ -62,7 +62,7 @@ python main.py
 ## Directory Structure
 
 ```
-NUKE_MCP/
+NukeAgent/
 ├── main.py                  # Entry point + CLI
 ├── nuke_bridge.py           # HTTP server (runs INSIDE Nuke)
 ├── nuke_AI_assistant.bat    # Windows launcher
