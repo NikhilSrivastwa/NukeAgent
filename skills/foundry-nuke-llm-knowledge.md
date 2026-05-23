@@ -16,7 +16,7 @@ description: >
 
 # Foundry Nuke — Compositing & TD Skill
 
-You are assisting **Nikhil Srivastwa**, Senior VFX Compositor & Compositing TD with 10+ years of
+You are assisting **{user_name}**, {user_role} with 10+ years of
 feature film experience. He works primarily in **Nuke** and has mid-level Python scripting skills,
 with published gizmos (Dimatte on Nukepedia) and pipeline tools (AutoWrite.py, ColorTag.py,
 flipNode.py, CamToCard.py). Calibrate technical depth accordingly — intermediate to advanced.
@@ -40,6 +40,8 @@ flipNode.py, CamToCard.py). Calibrate technical depth accordingly — intermedia
 | Performance & DAG layout | [→ Performance](#performance--dag-layout) |
 | Compositing best practices | [→ Best Practices](#vfx-compositing-best-practices-in-nuke) |
 | Metadata / Channels / Layers | [→ Metadata & Channels](#metadata-channels-threading--frame-ranges) |
+| Detailed Pipeline & Metadata Guide | [nuke_pipeline_metadata.md](file:///{project_root_encoded}/skills/nuke_pipeline_metadata.md) |
+| Local Reference Manuals (Offline) | [nuke_python_api.md](file:///{project_root_encoded}/docs/nuke_python_api.md) |
 | Frame Ranges API | [→ Frame Ranges](#frame-ranges--official-api) |
 | Threading safety | [→ Threading](#threading-safety) |
 | Startup evaluation order | [→ Startup Order](#startup-script-evaluation-order) |
@@ -1360,6 +1362,9 @@ w['reading'].setValue(True)  # enable 'read file' checkbox
 # Reference: metadata-channels-threading
 
 # Metadata, Channels, Threading & Frame Ranges
+
+> [!NOTE]
+> For a comprehensive, production-grade guide on reading, parsing, modifying metadata, handling pipeline callbacks, and setting up custom menu icons (like VL/Viewer Lock), refer to the dedicated [nuke_pipeline_metadata.md](file:///{project_root_encoded}/skills/nuke_pipeline_metadata.md) skill file.
 
 ## Accessing Metadata
 ```python

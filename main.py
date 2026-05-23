@@ -1,33 +1,61 @@
 """
 main.py — Nuke Automation Agent Entry Point
+==========================================
+Launches the NukeAgent interactive CLI. Supports CLI parameters, configuration files,
+and fallback interactive prompts for backend selection, mode, and orchestration settings.
 """
+
 import os
 import sys
-from core.backend import OllamaBackend, ClaudeBackend, GeminiBackend, OpenAIBackend
-from core.manager import NukeManager
+import logging
+import httpx
 
-def main():
-    print("\n╔══════════════════════════════════════╗")
-    print("║     Nuke Automation Agent v2.0       ║")
-    print("╚══════════════════════════════════════╝")
+# Silence verbose third-party logging by default
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+from nuke_agent_core.cli import parse_args, resolve_config_path, load_config_from_args, augment_prompt_with_images
+from nuke_agent_core.factory import build_from_config, build_from_backend
+from nuke_agent_core.routing.router import AgentRole, ModelRouter
+from nuke_agent_core.backend import OllamaBackend, ClaudeBackend, GeminiBackend, OpenAIBackend, OpenRouterBackend
+
+
+def check_comfy_health(args):
+    """Checks ComfyUI server connectivity and prints stats."""
+    from nuke_agent_core.settings import Settings
+    from nuke_agent_core.config import load_config
+    
+    cfg = load_config_from_args(args)
+    settings = Settings(cfg)
+    
+    from adapters.comfyui.client import ComfyUIClient
+    client = ComfyUIClient.from_settings(settings)
+    if not client:
+        print("ComfyUI integration is disabled or endpoints are not configured.")
+        sys.exit(1)
+        
+    print("Checking ComfyUI connection...")
+    print(client.health_report())
+    sys.exit(0)
+
+
+def prompt_for_backend():
+    """Prompts the user interactively to choose a backend."""
     print("\nSelect LLM Backend:")
-    print("  1. Local/Remote Ollama")
-    print("  2. Google Gemini")
-    print("  3. Anthropic Claude")
+    print("  1. Ollama (Local/Remote)")
+    print("  2. Gemini (Google)")
+    print("  3. Claude (Anthropic)")
     print("  4. OpenAI")
+    print("  5. OpenRouter")
 
-    choice = input("\nChoice (1-4) > ").strip()
+    choice = input("\nChoice (1-5) > ").strip()
 
     if choice == "1":
         url = input("Ollama URL (default: http://127.0.0.1:11434) > ").strip() or "http://127.0.0.1:11434"
-
-        # Fetch available models from the server
         available_models = OllamaBackend.get_available_models(url)
         if available_models:
             print("\nAvailable Ollama Models:")
             for i, m in enumerate(available_models, 1):
                 print(f"  {i}. {m}")
-
             model_choice = input(f"\nSelect model number or type name (default: codestral:22b) > ").strip()
             if model_choice.isdigit() and 1 <= int(model_choice) <= len(available_models):
                 model = available_models[int(model_choice) - 1]
@@ -35,37 +63,121 @@ def main():
                 model = model_choice or "codestral:22b"
         else:
             model = input("Model (default: codestral:22b) > ").strip() or "codestral:22b"
-
         backend = OllamaBackend(model=model, url=url)
+
     elif choice == "2":
-        api_key = os.environ.get("GEMINI_API_KEY") or input("Enter Gemini API Key > ").strip()
-        model = input("Gemini Model (default: gemini-1.5-pro) > ").strip() or "gemini-1.5-pro"
-        backend = GeminiBackend(model=model, api_key=api_key)
+        api_key = os.environ.get("GEMINI_API_KEY")
+        if not api_key:
+            api_key = input("Gemini API Key > ").strip()
+        model = input("Gemini Model (default: gemini-1.5-flash) > ").strip() or "gemini-1.5-flash"
+        generate_url_template = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        backend = GeminiBackend(model=model, api_key=api_key, generate_url_template=generate_url_template)
+
     elif choice == "3":
-        api_key = os.environ.get("ANTHROPIC_API_KEY") or input("Enter Anthropic API Key > ").strip()
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        if not api_key:
+            api_key = input("Anthropic API Key > ").strip()
         model = input("Claude Model (default: claude-3-5-sonnet-latest) > ").strip() or "claude-3-5-sonnet-latest"
         backend = ClaudeBackend(model=model, api_key=api_key)
+
     elif choice == "4":
-        api_key = os.environ.get("OPENAI_API_KEY") or input("Enter OpenAI API Key > ").strip()
+        api_key = os.environ.get("OPENAI_API_KEY")
+        if not api_key:
+            api_key = input("OpenAI API Key > ").strip()
         model = input("OpenAI Model (default: gpt-4o) > ").strip() or "gpt-4o"
         backend = OpenAIBackend(model=model, api_key=api_key)
+
+    elif choice == "5":
+        api_key = os.environ.get("OPENROUTER_API_KEY")
+        if not api_key:
+            api_key = input("OpenRouter API Key > ").strip()
+        model = input("OpenRouter Model (default: openai/gpt-oss-120b:free) > ").strip() or "openai/gpt-oss-120b:free"
+        backend = OpenRouterBackend(model=model, api_key=api_key, chat_url="https://openrouter.ai/api/v1/chat/completions")
+
     else:
         print("Invalid choice. Exiting.")
-        return
+        sys.exit(1)
 
     print("\nSelect Execution Mode:")
-    print("  1. Auto Execute  — Directly creates nodes in Nuke")
-    print("  2. Preview       — Shows JSON without executing")
-    print("  3. Explain       — Conversational TD mode (no execution)")
-    mode_choice = input("\nChoice (1-3) > ").strip()
-
-    mode_map = {"1": "auto", "2": "preview", "3": "explain"}
+    print("  1. Auto Execute  — Directly modifies Nuke script")
+    print("  2. Preview       — Shows commands without executing")
+    print("  3. Explain       — Conversational explanation mode")
+    print("  4. Copilot       — Conversational explanation with auto execution")
+    mode_choice = input("\nChoice (1-4) > ").strip()
+    mode_map = {"1": "auto", "2": "preview", "3": "explain", "4": "copilot"}
     mode = mode_map.get(mode_choice, "auto")
 
-    manager = NukeManager(backend=backend, mode=mode)
+    print("\nOrchestration:")
+    print("  1. Auto")
+    print("  2. Multi")
+    print("  3. Monolith")
+    orch_choice = input("\nChoice (1-3, default 1) > ").strip()
+    orch_map = {"1": "auto", "2": "multi", "3": "monolith"}
+    orch = orch_map.get(orch_choice, "auto")
 
-    # Check Nuke connection
-    if manager.bridge.is_connected():
+    return backend, mode, orch
+
+
+def main():
+    print("\n╔══════════════════════════════════════╗")
+    print("║     Nuke Automation Agent v2.0       ║")
+    print("╚══════════════════════════════════════╝")
+
+    args = parse_args()
+
+    # Set logger verbosity
+    log_level = logging.DEBUG if args.verbose else logging.WARNING
+    logging.basicConfig(level=log_level)
+    logger = logging.getLogger("nukeagent")
+    logger.setLevel(log_level)
+
+    # 1. ComfyUI Health Check
+    if args.comfy_health:
+        check_comfy_health(args)
+
+    # Load initial config (merging YAML and CLI args)
+    config = load_config_from_args(args)
+
+    # Determine interactive vs config pathway
+    use_config = True
+    config_file = resolve_config_path(args)
+
+    if args.non_interactive:
+        use_config = True
+    elif os.path.isfile(config_file):
+        ans = input("Found config.yaml — use it? (Y/n) > ").strip().lower()
+        if ans == "n":
+            use_config = False
+    else:
+        use_config = False
+
+    # 2. Build NukeOrchestrator
+    if use_config:
+        orchestrator = build_from_config(
+            mode=args.mode,
+            orchestration=args.orchestration,
+            config=config
+        )
+        mode = orchestrator.mode
+        orch = orchestrator.orchestration
+    else:
+        backend, mode, orch = prompt_for_backend()
+        orchestrator = build_from_backend(
+            backend=backend,
+            mode=mode,
+            orchestration=orch,
+            config=config
+        )
+
+    # 3. ComfyUI Workflow Run Option
+    if args.comfy_workflow:
+        print(f"Queuing ComfyUI workflow: {args.comfy_workflow}...")
+        response = orchestrator.run_comfy_workflow(args.comfy_workflow)
+        print(response)
+        sys.exit(0)
+
+    # 4. Check Nuke connection
+    if orchestrator.bridge.is_connected():
         print(f"\n✅ Connected to Nuke bridge.")
     else:
         print(f"\n⚠  Nuke bridge not detected on localhost:9876.")
@@ -73,27 +185,48 @@ def main():
         if mode != "explain":
             print(f"   Continuing anyway — tool calls will fail until bridge is running.\n")
 
-    print(f"\nAgent ready in [{mode.upper()}] mode.")
-    print("Type 'exit' or 'quit' to stop.\n")
+    # 5. Single Turn Mode
+    if args.prompt:
+        prompt = augment_prompt_with_images(args.prompt, args.images)
+        print(f"Running prompt: {prompt}")
+        response = orchestrator.run_turn(prompt)
+        print(f"Agent > {response}")
+        sys.exit(0)
+
+    # 6. Interactive REPL Mode
+    print(f"\nAgent ready — mode={mode.upper()}, orchestration={orch.lower()}")
+    print("Type 'exit' or 'quit' to stop.  /help — switch model without exiting.\n")
 
     while True:
         try:
-            user_msg = input("You > ").strip()
+            try:
+                user_msg = input("You > ").strip()
+            except KeyboardInterrupt:
+                print("\nGoodbye!")
+                break
+
             if not user_msg:
                 continue
             if user_msg.lower() in ["exit", "quit"]:
                 print("Goodbye!")
                 break
 
-            print("  ⏳ Thinking...")
-            response = manager.run_turn(user_msg)
-            print(f"  Agent > {response}\n")
+            # Handle session slash commands
+            response = orchestrator.handle_session_command(user_msg)
+            if response is not None:
+                print(f"{response}\n")
+                continue
 
-        except KeyboardInterrupt:
-            print("\nGoodbye!")
-            break
+            try:
+                response = orchestrator.run_turn(user_msg)
+                print(f"  Agent > {response}\n")
+            except KeyboardInterrupt:
+                print("\n  ⚠️ Request cancelled by user.\n")
+                continue
+
         except Exception as e:
             print(f"  ❌ Error: {e}\n")
+
 
 if __name__ == "__main__":
     main()

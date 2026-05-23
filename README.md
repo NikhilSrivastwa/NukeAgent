@@ -58,6 +58,23 @@ python main.py
   - **Auto Execute** — Tools run immediately, nodes appear in Nuke
   - **Preview** — Shows proposed JSON, no execution
   - **Explain** — Conversational mode, no JSON
+  - **Copilot** — Conversational mode with step-by-step auto-execution and GUI approval prompts
+
+### 5. Native Nuke GUI Chat Panel Integration (Auto-Startup)
+
+Instead of running a separate console terminal, you can run NukeAgent as a dockable panel directly inside Nuke's user interface. It will automatically start the bridge server and register the chat panel whenever Nuke launches.
+
+#### Installation:
+1. Append the following line to your Nuke user configuration file (usually `~/.nuke/init.py` or `init.py` in your studio plugin path):
+   ```python
+   nuke.pluginAddPath("/path/to/NukeAgent")
+   ```
+   *(Replace `/path/to/NukeAgent` with the absolute path to this project directory).*
+
+2. Restart Nuke.
+3. In Nuke's menu, go to **Pane** -> **Nuke Agent Chat** to open the panel.
+4. Dock the chat panel anywhere in your workspace (e.g. next to the Node Graph or Properties panel).
+5. Chat, switch modes, and approve Nuke script operations directly within the GUI!
 
 ## Directory Structure
 

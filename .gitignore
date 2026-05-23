@@ -12,6 +12,20 @@ build/
 logs/conversations/
 logs/executions/
 logs/tool_calls/
+logs/screenshots/
+
+# Local config and secrets
+config.yaml
+config.env
+.env
+*.env
+
+# Memory store — user-specific, regenerated at runtime
+memory/store/episodes/
+memory/store/workflows/
+
+# Vector store cache — regenerated on startup
+docs/.embeddings_cache.json
 
 # IDE / Editor
 .vscode/
@@ -24,7 +38,3 @@ logs/tool_calls/
 Thumbs.db
 .DS_Store
 Desktop.ini
-
-# Environment / secrets
-.env
-*.env

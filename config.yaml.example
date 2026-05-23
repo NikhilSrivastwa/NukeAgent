@@ -1,0 +1,130 @@
+# Copy to config.yaml — all URLs/paths are configurable (no code defaults for hosts).
+# Environment variables override YAML when set (see *_env keys below).
+
+orchestration: auto
+mode: auto
+
+# ── User Context ─────────────────────────────────────────────────────────────
+# Customized context injected into the LLM system prompt.
+user:
+  name_env: NUKE_USER_NAME
+  name: Nikhil Srivastwa
+  role_env: NUKE_USER_ROLE
+  role: Senior VFX Compositor & Compositing TD
+
+# ── Project paths (relative = under NUKE_AGENT_ROOT / project root) ─────────
+paths:
+  logs_dir_env: NUKE_AGENT_LOGS_DIR
+  logs_dir: logs
+  skills_dir_env: NUKE_AGENT_SKILLS_DIR
+  skills_dir: skills
+
+# ── Nuke HTTP bridge (agent ↔ Nuke) — default :9876 ───────────────────────────
+nuke_bridge:
+  url_env: NUKE_BRIDGE_URL
+  url: http://127.0.0.1:9876
+  host_env: NUKE_BRIDGE_HOST
+  host: ""
+  port_env: NUKE_BRIDGE_PORT
+  port: ""
+  token_env: NUKE_BRIDGE_TOKEN
+  token: ""
+
+# ── LLM backends ────────────────────────────────────────────────────────────
+backend:
+  type: openrouter
+
+openrouter:
+  api_key_env: OPENROUTER_API_KEY
+  site_url_env: OPENROUTER_SITE_URL
+  site_url: ""
+  app_name_env: OPENROUTER_APP_NAME
+  app_name: NukeAgent
+  # Free stack — override per role with OPENROUTER_MODEL_PLANNER etc.
+  models:
+    planner: deepseek/deepseek-v4-flash:free    # reasoning
+    coder: qwen/qwen3-coder:free                # primary coder / JSON tools
+    validator: deepseek/deepseek-v4-flash:free    # validator (same as planner)
+    vision: google/gemma-4-26b-a4b-it:free      # screenshots / viewer
+
+providers:
+  anthropic:
+    chat_url_env: ANTHROPIC_API_URL
+    chat_url: ""
+  gemini:
+    chat_url_env: GEMINI_API_URL
+    chat_url: ""
+  openai:
+    chat_url_env: OPENAI_API_URL
+    chat_url: ""
+  openrouter:
+    chat_url_env: OPENROUTER_API_URL
+    chat_url: ""
+
+ollama:
+  url_env: OLLAMA_URL
+  url: ""
+  host_env: OLLAMA_HOST
+  host: ""
+  port_env: OLLAMA_PORT
+  port: ""
+  model_env: OLLAMA_MODEL
+  model: codestral:22b
+
+claude:
+  model_env: ANTHROPIC_MODEL
+  model: claude-3-5-sonnet-latest
+  api_key_env: ANTHROPIC_API_KEY
+
+gemini:
+  model_env: GEMINI_MODEL
+  model: gemini-1.5-pro
+  api_key_env: GEMINI_API_KEY
+
+openai:
+  model_env: OPENAI_MODEL
+  model: gpt-4o
+  api_key_env: OPENAI_API_KEY
+
+# ── ComfyUI (API + optional separate view URL) ────────────────────────────────
+# Autodetect: tries http://127.0.0.1:8000 then http://localhost:8188
+# Override with COMFYUI_API_URL / COMFYUI_BASE_URL / COMFYUI_VIEW_URL
+comfyui:
+  enabled: false
+  autodetect: true
+  autodetect_candidates:
+    - http://127.0.0.1:8000
+    - http://localhost:8188
+  api_url_env: COMFYUI_API_URL
+  api_url: ""
+  api_host_env: COMFYUI_API_HOST
+  api_host: ""
+  api_port_env: COMFYUI_API_PORT
+  api_port: ""
+  view_url_env: COMFYUI_VIEW_URL
+  view_url: ""
+  workflows_dir_env: COMFYUI_WORKFLOWS_DIR
+  workflows_dir: workflows/comfyui
+  timeout_sec: 30
+
+memory:
+  enabled: true
+  store_dir_env: NUKE_AGENT_MEMORY_DIR
+  store_dir: memory/store
+
+validator:
+  llm_review: true
+  require_preview_for_destructive: true
+  destructive_tools:
+    - nuke_delete_node
+    - nuke_script_clear
+
+context:
+  include_dag: true
+  max_dag_nodes: 80
+
+vision:
+  enabled: true
+  auto_capture_viewer: true
+  screenshots_dir_env: NUKE_AGENT_SCREENSHOTS_DIR
+  screenshots_dir: logs/screenshots
