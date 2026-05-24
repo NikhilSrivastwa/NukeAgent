@@ -38,3 +38,7 @@ docs/.embeddings_cache.json
 Thumbs.db
 .DS_Store
 Desktop.ini
+
+# Large local models and site-packages binaries
+model/
+site-packages/

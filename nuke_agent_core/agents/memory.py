@@ -10,6 +10,15 @@ from typing import Any, Dict, List, Optional
 from ..config import resolve_memory_dir
 
 
+STOP_WORDS = {
+    "write", "me", "a", "to", "the", "in", "and", "or", "for", "with", 
+    "create", "make", "please", "can", "you", "code", "node", "script", 
+    "is", "it", "this", "that", "on", "from", "by", "an", "do", "how",
+    "some", "any", "setup", "build", "nuke", "tool", "my", "our", "their",
+    "give", "show", "open", "run", "execute", "call", "blur", "grade"
+}
+
+
 class MemoryAgent:
     """Stores and retrieves past successful workflows."""
 
@@ -29,7 +38,9 @@ class MemoryAgent:
             return ""
 
         query_lower = query.lower()
-        query_tokens = set(re.findall(r"[a-z0-9_]+", query_lower))
+        query_tokens = {t for t in re.findall(r"[a-z0-9_]+", query_lower) if t not in STOP_WORDS}
+        if not query_tokens:
+            return ""
         scored: List[tuple] = []
 
         for directory in (self.workflows_dir, self.episodes_dir):
@@ -49,7 +60,7 @@ class MemoryAgent:
                     str(data.get(k, ""))
                     for k in ("query", "goal", "summary", "tags")
                 ).lower()
-                text_tokens = set(re.findall(r"[a-z0-9_]+", text))
+                text_tokens = {t for t in re.findall(r"[a-z0-9_]+", text) if t not in STOP_WORDS}
                 overlap = len(query_tokens & text_tokens)
                 if overlap > 0:
                     scored.append((overlap, data))
@@ -106,7 +117,7 @@ class MemoryAgent:
             return None
 
         query_lower = query.lower()
-        query_tokens = set(re.findall(r"[a-z0-9_]+", query_lower))
+        query_tokens = {t for t in re.findall(r"[a-z0-9_]+", query_lower) if t not in STOP_WORDS}
         if not query_tokens:
             return None
 
@@ -129,11 +140,11 @@ class MemoryAgent:
             # Compute overlap on tags/query/goal
             tags = set(data.get("tags", []))
             goal_tokens = set(re.findall(r"[a-z0-9_]+", data.get("goal", "").lower()))
-            episode_tokens = tags | goal_tokens
+            episode_tokens = {t for t in (tags | goal_tokens) if t not in STOP_WORDS}
 
             overlap = len(query_tokens & episode_tokens)
-            # Threshold: require at least 3 tokens overlap, or match all query tokens if short query
-            if overlap >= 3 or (len(query_tokens) >= 2 and overlap == len(query_tokens)):
+            # Threshold: require at least 2 meaningful non-stopword tokens overlap, or match all query tokens if short query
+            if overlap >= 2 or (len(query_tokens) >= 1 and overlap == len(query_tokens)):
                 if overlap > best_score:
                     best_score = overlap
                     best_episode = data

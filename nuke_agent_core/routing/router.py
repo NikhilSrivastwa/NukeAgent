@@ -1,6 +1,7 @@
 """
 core/routing/router.py — Map agent roles to LLM backends/models.
 """
+import os
 from enum import Enum
 from typing import Any, Dict, Optional
 

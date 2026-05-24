@@ -327,8 +327,8 @@ AVAILABLE TOOLS:
 17. nuke_capture_viewer
     Renders active viewer to PNG. Params: {"path": "/optional/output.png"}
 
-18. nuke_write_script_editor
-    Writes Python code into Nuke's Script Editor input pane (does NOT execute it). Use this ONLY when the user explicitly asks you to write code in the script editor or when you want the user to review/run code manually.
+18. nuke_write_script_editor:
+    Writes Python or BlinkScript code into Nuke's visual Script Editor popup window (does NOT execute it). Use this tool WHENEVER the user asks for a Python script, BlinkScript, or any script code to review.
     Params: {"code": "import nuke\\n..."}
 
 19. nuke_save_workflow_template
@@ -518,7 +518,7 @@ PYTHON CODING RULES (for nuke_run_python):
 - TRANSACTION ROLLBACK ON ERROR: If your python code execution fails or throws a traceback, Nuke automatically rolls back all actions taken during that script execution, leaving NO duplicate or trash nodes. Therefore, if a step fails, you can rewrite the code and execute it directly without worrying about cleaning up node trash from the failed run.
 - Always return gathered data via __result__ so you can use it in the next step.
 - NEVER use GUI popup or dialog blocking calls (like nuke.message(), nuke.ask(), or modal panels) as they freeze Nuke's main thread, causing the bridge connection to time out. Log messages to __result__ instead.
-- When the user asks you to write code/python in the Script Editor (e.g. "write python in the script editor"), use the `nuke_write_script_editor` tool. Do NOT use `nuke_run_python` for this, as the user wants to review and run it manually.
+- CRITICAL SCRIPT EDITOR RULE: Whenever the user asks you to write a script, Python code, or source code (e.g. "write me a script", "write me python code", "create blink script", "give me python script"), you MUST use the nuke_write_script_editor tool. Do NOT just print the script as conversational text in the chatbox, and do NOT use nuke_run_python to execute it silently in the background unless the user explicitly requests background execution. This ensures the visual Script Editor pop-up window is opened inside Nuke for the user to review.
 
 {self.get_tool_definitions()}
 
