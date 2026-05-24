@@ -88,7 +88,7 @@ class OllamaBackend(LLMBackend):
             payload["format"] = "json"
 
         with Spinner(message):
-            with httpx.Client(timeout=120.0) as client:
+            with httpx.Client(timeout=300.0) as client:
                 r = client.post(endpoint, json=payload)
                 r.raise_for_status()
                 return r.json()["message"]["content"]
@@ -546,3 +546,70 @@ class OpenRouterBackend(OpenAIBackend):
                 r = client.post(self.chat_url, headers=headers, json=payload)
                 raise_for_llm_status(r, "OpenRouter Vision")
                 return r.json()["choices"][0]["message"]["content"]
+
+
+# ── Local Embedded ────────────────────────────────────────────────────────────
+
+class LocalEmbeddedBackend(LLMBackend):
+    def __init__(self, model_path: str, context_length: int = 4096, gpu_layers: int = -1):
+        self.model_path = model_path
+        try:
+            self.context_length = int(context_length)
+        except (ValueError, TypeError):
+            self.context_length = 4096
+        try:
+            self.gpu_layers = int(gpu_layers)
+        except (ValueError, TypeError):
+            self.gpu_layers = -1
+        self._llm = None
+        self.model = os.path.basename(model_path) if model_path else "local-embedded"
+
+    def _load_model(self):
+        if self._llm is not None:
+            return
+        try:
+            from llama_cpp import Llama
+        except (ImportError, RuntimeError, FileNotFoundError) as e:
+            raise ImportError(
+                f"Failed to load 'llama-cpp-python' library: {e}\n"
+                "Please verify that the library and its dependencies (e.g., CUDA DLLs if using a CUDA build) are correctly installed."
+            )
+        if not self.model_path or not os.path.exists(self.model_path):
+            raise FileNotFoundError(
+                f"Local model file not found at: '{self.model_path}'\n"
+                "Please verify the model_path in your config.yaml or setup settings."
+            )
+        
+        # Initialize Llama.cpp engine
+        self._llm = Llama(
+            model_path=self.model_path,
+            n_ctx=self.context_length,
+            n_gpu_layers=self.gpu_layers,
+            verbose=False
+        )
+
+    @property
+    def supports_large_context(self) -> bool:
+        return self.context_length > 16384
+
+    def chat(self, messages, force_json=False, message="Thinking..."):
+        self._load_model()
+        
+        response_format = None
+        if force_json:
+            response_format = {"type": "json_object"}
+            
+        with Spinner(message):
+            response = self._llm.create_chat_completion(
+                messages=messages,
+                response_format=response_format,
+                max_tokens=2048,
+                temperature=0.0 if force_json else 0.7,
+            )
+            return response["choices"][0]["message"]["content"]
+
+    def embed(self, text: str) -> List[float]:
+        self._load_model()
+        emb = self._llm.create_embedding(text)
+        return emb["data"][0]["embedding"]
+

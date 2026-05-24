@@ -80,15 +80,16 @@ MODELS_BY_PROVIDER = {
     ],
 }
 
-PROVIDER_LABELS = ["OpenRouter", "Anthropic", "Gemini (Google)", "OpenAI", "Ollama"]
-PROVIDER_KEYS = ["openrouter", "claude", "gemini", "openai", "ollama"]
+PROVIDER_LABELS = ["OpenRouter", "Anthropic", "Gemini (Google)", "OpenAI", "Ollama", "Local Embedded (GGUF)"]
+PROVIDER_KEYS = ["openrouter", "claude", "gemini", "openai", "ollama", "local_embedded"]
 
 ENV_KEYS_BY_PROVIDER = {
     "openrouter": "OPENROUTER_API_KEY",
     "claude": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "openai": "OPENAI_API_KEY",
-    "ollama": "OLLAMA_API_KEY"
+    "ollama": "OLLAMA_API_KEY",
+    "local_embedded": ""
 }
 
 MODES = ["auto", "preview", "explain", "copilot"]
@@ -224,6 +225,39 @@ def _section_label(text: str) -> QtWidgets.QLabel:
 
 
 
+# ── Background Model Fetcher ───────────────────────────────────────────────────
+class OpenRouterModelFetcher(QtCore.QThread):
+    fetched = QtCore.Signal(str, list)  # Emits (provider_key, models_list)
+
+    def __init__(self, provider_key: str, url: str = "", api_key: str = "", parent=None):
+        super().__init__(parent)
+        self.provider_key = provider_key
+        self.url = url
+        self.api_key = api_key
+
+    def run(self):
+        models = []
+        try:
+            import httpx
+            if self.provider_key == "openrouter":
+                headers = {}
+                if self.api_key:
+                    headers["Authorization"] = f"Bearer {self.api_key}"
+                r = httpx.get("https://openrouter.ai/api/v1/models", headers=headers, timeout=10.0)
+                if r.status_code == 200:
+                    data = r.json()
+                    raw_models = data.get("data", [])
+                    models = [m["id"] for m in raw_models if "id" in m]
+                    models.sort()
+            elif self.provider_key == "ollama":
+                from .backend import OllamaBackend
+                models = OllamaBackend.get_available_models(self.url)
+        except Exception as e:
+            print(f"[NukeAgent Setup] Error fetching models for {self.provider_key}: {e}")
+        
+        self.fetched.emit(self.provider_key, models)
+
+
 # ── Main Dialog ────────────────────────────────────────────────────────────────
 class NukeAgentSetupDialog(QtWidgets.QDialog):
     """
@@ -242,6 +276,8 @@ class NukeAgentSetupDialog(QtWidgets.QDialog):
         self._orchestrator = orchestrator
         self._cfg: Dict[str, Any] = {}
         self._test_thread: Optional[threading.Thread] = None
+        self._dynamic_models_cache = {}
+        self._fetchers = {}
 
         self.setWindowTitle("NukeAgent  ⚙  Configuration")
         self.setMinimumWidth(520)
@@ -251,6 +287,12 @@ class NukeAgentSetupDialog(QtWidgets.QDialog):
         self._load_config()
         self._build_ui()
         self._populate_fields()
+
+        # Start initial background fetching of models
+        self._fetch_models_async("openrouter")
+        active_provider = PROVIDER_KEYS[self._provider_combo.currentIndex()]
+        if active_provider == "ollama":
+            self._fetch_models_async("ollama")
 
     # ── Config I/O ─────────────────────────────────────────────────────────────
 
@@ -409,10 +451,44 @@ class NukeAgentSetupDialog(QtWidgets.QDialog):
         # Ollama URL (shown only for Ollama)
         self._ollama_url_edit = QtWidgets.QLineEdit()
         self._ollama_url_edit.setPlaceholderText("http://localhost:11434")
+        self._ollama_url_edit.editingFinished.connect(self._on_ollama_url_changed)
         self._ollama_url_row_label = QtWidgets.QLabel("Ollama URL:")
         self._form.addRow(self._ollama_url_row_label, self._ollama_url_edit)
         self._ollama_url_row_label.setVisible(False)
         self._ollama_url_edit.setVisible(False)
+
+        # Local Embedded settings (shown only for local_embedded)
+        # Model path (with browse button)
+        path_layout = QtWidgets.QHBoxLayout()
+        self._local_model_path_edit = QtWidgets.QLineEdit()
+        self._local_model_path_edit.setPlaceholderText("C:/path/to/model.gguf")
+        self._local_model_path_browse = QtWidgets.QPushButton("Browse...")
+        self._local_model_path_browse.setObjectName("secondary_btn")
+        self._local_model_path_browse.clicked.connect(self._on_browse_local_model)
+        path_layout.addWidget(self._local_model_path_edit, 1)
+        path_layout.addWidget(self._local_model_path_browse)
+        self._local_model_path_row_label = QtWidgets.QLabel("Model GGUF Path:")
+        
+        self._form.addRow(self._local_model_path_row_label, path_layout)
+        self._local_model_path_row_label.setVisible(False)
+        self._local_model_path_edit.setVisible(False)
+        self._local_model_path_browse.setVisible(False)
+
+        # Context length
+        self._local_ctx_edit = QtWidgets.QLineEdit()
+        self._local_ctx_edit.setPlaceholderText("4096")
+        self._local_ctx_row_label = QtWidgets.QLabel("Context Length:")
+        self._form.addRow(self._local_ctx_row_label, self._local_ctx_edit)
+        self._local_ctx_row_label.setVisible(False)
+        self._local_ctx_edit.setVisible(False)
+
+        # GPU offload layers
+        self._local_gpu_edit = QtWidgets.QLineEdit()
+        self._local_gpu_edit.setPlaceholderText("-1 for all, 0 for CPU only")
+        self._local_gpu_row_label = QtWidgets.QLabel("GPU Layers:")
+        self._form.addRow(self._local_gpu_row_label, self._local_gpu_edit)
+        self._local_gpu_row_label.setVisible(False)
+        self._local_gpu_edit.setVisible(False)
 
     def _build_models_section(self):
         self._add_section("Model Selection")
@@ -532,52 +608,156 @@ class NukeAgentSetupDialog(QtWidgets.QDialog):
         # Ollama
         ollama_url = cfg.get("ollama", {}).get("url", "")
         self._ollama_url_edit.setText(ollama_url)
+
+        # Local Embedded
+        le_cfg = cfg.get("local_embedded", {})
+        model_path = le_cfg.get("model_path", "")
+        if not model_path:
+            try:
+                from .routing.router import get_default_local_model_path
+                model_path = get_default_local_model_path()
+            except Exception:
+                pass
+        self._local_model_path_edit.setText(model_path)
+        self._local_ctx_edit.setText(str(le_cfg.get("context_length", "4096")))
+        self._local_gpu_edit.setText(str(le_cfg.get("gpu_layers", "-1")))
+
         self._on_provider_changed(self._provider_combo.currentIndex())
 
     # ── Slot handlers ──────────────────────────────────────────────────────────
 
+    def _on_browse_local_model(self):
+        default_dir = ""
+        try:
+            from .routing.router import get_default_local_model_path
+            default_path = get_default_local_model_path()
+            if default_path:
+                default_dir = os.path.dirname(default_path)
+        except Exception:
+            pass
+
+        filename, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Select GGUF Model", default_dir, "GGUF Models (*.gguf);;All Files (*)"
+        )
+        if filename:
+            self._local_model_path_edit.setText(filename)
+
     def _on_provider_changed(self, index: int):
-        is_ollama = PROVIDER_KEYS[index] == "ollama"
+        provider_key = PROVIDER_KEYS[index]
+        is_ollama = provider_key == "ollama"
+        is_local = provider_key == "local_embedded"
+
         self._ollama_url_row_label.setVisible(is_ollama)
         self._ollama_url_edit.setVisible(is_ollama)
-        # API key not needed for Ollama
-        self._api_key_edit.setEnabled(not is_ollama)
-        self._test_btn.setEnabled(not is_ollama)
+
+        self._local_model_path_row_label.setVisible(is_local)
+        self._local_model_path_edit.setVisible(is_local)
+        self._local_model_path_browse.setVisible(is_local)
+        self._local_ctx_row_label.setVisible(is_local)
+        self._local_ctx_edit.setVisible(is_local)
+        self._local_gpu_row_label.setVisible(is_local)
+        self._local_gpu_edit.setVisible(is_local)
+
+        # Disable standard model combos for Local Embedded since the file path itself defines the model
+        self._coder_combo.setEnabled(not is_local)
+        self._planner_combo.setEnabled(not is_local)
+        self._same_as_coder_cb.setEnabled(not is_local)
+
+        # API key not needed for Ollama or Local Embedded
+        self._api_key_edit.setEnabled(not is_ollama and not is_local)
+        self._test_btn.setEnabled(not is_ollama and not is_local)
 
         # Update the API key field hint/value for the selected provider
-        provider_key = PROVIDER_KEYS[index]
         sec = self._cfg.get(provider_key, {})
         env_key_name = sec.get("api_key_env", ENV_KEYS_BY_PROVIDER.get(provider_key, ""))
         api_key = os.environ.get(env_key_name, "").strip() or (sec.get("api_key") or "")
         self._api_key_edit.setText(api_key)
-        self._api_key_edit.setPlaceholderText(f"{env_key_name}  (or paste key directly)")
+        self._api_key_edit.setPlaceholderText(f"{env_key_name}  (or paste key directly)" if env_key_name else "Not applicable for this provider")
         self._clear_status()
 
         # Refresh model dropdowns to show only this provider's models
         self._refresh_model_combos(provider_key)
 
+        # Trigger background fetch to update the list dynamically
+        if provider_key in ["openrouter", "ollama"]:
+            self._fetch_models_async(provider_key)
+
     def _refresh_model_combos(self, provider_key: str):
         """Repopulate coder and planner dropdowns with models for the selected provider."""
-        models = list(MODELS_BY_PROVIDER.get(provider_key, []))
+        models = self._dynamic_models_cache.get(provider_key)
+        if not models:
+            models = list(MODELS_BY_PROVIDER.get(provider_key, []))
+        else:
+            models = list(models)  # copy list
 
-        # Preserve the currently selected model if it's in the new list
-        prev_coder = self._coder_combo.currentText()
-        prev_planner = self._planner_combo.currentText()
+        # Preserve the currently selected model
+        prev_coder = self._coder_combo.currentText().strip()
+        prev_planner = self._planner_combo.currentText().strip()
+
+        # If previous selections are not in the list, preserve them by adding them to the top
+        if prev_coder and prev_coder not in models:
+            models.insert(0, prev_coder)
 
         self._coder_combo.blockSignals(True)
         self._coder_combo.clear()
         self._coder_combo.addItems(models)
-        # Try to re-select the previous model, otherwise pick first
         idx = self._coder_combo.findText(prev_coder)
-        self._coder_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._coder_combo.setCurrentIndex(max(idx, 0))
         self._coder_combo.blockSignals(False)
+
+        planner_models = list(models)
+        if prev_planner and prev_planner not in planner_models:
+            planner_models.insert(0, prev_planner)
 
         self._planner_combo.blockSignals(True)
         self._planner_combo.clear()
-        self._planner_combo.addItems(models)
+        self._planner_combo.addItems(planner_models)
         idx = self._planner_combo.findText(prev_planner)
-        self._planner_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._planner_combo.setCurrentIndex(max(idx, 0))
         self._planner_combo.blockSignals(False)
+
+    def _fetch_models_async(self, provider_key: str):
+        """Start a background thread to fetch models for the provider if not already fetching."""
+        if provider_key not in ["openrouter", "ollama"]:
+            return
+
+        if provider_key in self._fetchers and self._fetchers[provider_key].isRunning():
+            return
+
+        url = ""
+        api_key = ""
+        if provider_key == "ollama":
+            url = self._ollama_url_edit.text().strip() or "http://localhost:11434"
+        elif provider_key == "openrouter":
+            api_key = self._api_key_edit.text().strip()
+            if not api_key:
+                sec = self._cfg.get("openrouter", {})
+                env_key_name = sec.get("api_key_env", "OPENROUTER_API_KEY")
+                api_key = os.environ.get(env_key_name, "").strip() or (sec.get("api_key") or "")
+
+        fetcher = OpenRouterModelFetcher(provider_key, url=url, api_key=api_key)
+        fetcher.fetched.connect(self._on_models_fetched)
+        self._fetchers[provider_key] = fetcher
+        fetcher.start()
+
+    @QtCore.Slot(str, list)
+    def _on_models_fetched(self, provider_key: str, models: list):
+        if models:
+            self._dynamic_models_cache[provider_key] = models
+            # If the fetched provider is currently selected, update the combo boxes
+            current_provider = PROVIDER_KEYS[self._provider_combo.currentIndex()]
+            if current_provider == provider_key:
+                self._refresh_model_combos(provider_key)
+        
+        # Clean up reference
+        if provider_key in self._fetchers:
+            self._fetchers.pop(provider_key, None)
+
+    def _on_ollama_url_changed(self):
+        current_provider = PROVIDER_KEYS[self._provider_combo.currentIndex()]
+        if current_provider == "ollama":
+            self._dynamic_models_cache.pop("ollama", None)
+            self._fetch_models_async("ollama")
 
     def _toggle_key_visibility(self, checked: bool):
         if checked:
@@ -717,13 +897,30 @@ class NukeAgentSetupDialog(QtWidgets.QDialog):
         if provider_key != "openrouter":
             if provider_key not in cfg:
                 cfg[provider_key] = {}
-            cfg[provider_key]["model"] = coder
+            if provider_key == "local_embedded":
+                model_path = self._local_model_path_edit.text().strip()
+                cfg[provider_key]["model"] = os.path.basename(model_path) if model_path else "local-embedded"
+            else:
+                cfg[provider_key]["model"] = coder
 
         # Ollama model and URL
         if provider_key == "ollama":
             if "ollama" not in cfg:
                 cfg["ollama"] = {}
             cfg["ollama"]["url"] = self._ollama_url_edit.text().strip()
+
+        # Local Embedded settings
+        if provider_key == "local_embedded":
+            if "local_embedded" not in cfg:
+                cfg["local_embedded"] = {}
+            cfg["local_embedded"]["model_path"] = self._local_model_path_edit.text().strip()
+            ctx = self._local_ctx_edit.text().strip()
+            cfg["local_embedded"]["context_length"] = int(ctx) if ctx.isdigit() else 4096
+            gpu = self._local_gpu_edit.text().strip()
+            try:
+                cfg["local_embedded"]["gpu_layers"] = int(gpu)
+            except ValueError:
+                cfg["local_embedded"]["gpu_layers"] = -1
 
         # Agent
         cfg["mode"] = MODES[self._mode_combo.currentIndex()]
@@ -740,11 +937,13 @@ class NukeAgentSetupDialog(QtWidgets.QDialog):
         if orc is None:
             return
         try:
-            coder = self._cfg.get("openrouter", {}).get("models", {}).get("coder", "")
-            if coder:
-                orc.switch_model("all", coder)
+            # Re-sync configuration and clear cached backends to force recreation
+            orc.router.config = self._cfg
+            orc.router.clear_cache()
+            orc.manager.backend = orc.router.get_backend()
+            print("[NukeAgent Setup] Hot-applied new LLM backend configuration live.")
         except Exception as e:
-            print(f"[NukeAgent Setup] Could not switch model live: {e}")
+            print(f"[NukeAgent Setup] Could not hot-apply backend settings live: {e}")
         try:
             mode = self._cfg.get("mode", "auto")
             orc.set_mode(mode)

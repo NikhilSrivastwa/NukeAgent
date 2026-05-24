@@ -11,6 +11,7 @@ from ..backend import (
     OllamaBackend,
     OpenAIBackend,
     OpenRouterBackend,
+    LocalEmbeddedBackend,
 )
 from ..config import env_api_key, env_model, load_config
 from ..settings import Settings
@@ -22,6 +23,123 @@ class AgentRole(str, Enum):
     VALIDATOR = "validator"
     VISION = "vision"
     DEFAULT = "default"
+
+
+def get_default_local_model_path() -> str:
+    """
+    Dynamically locate the model/ folder under the project root and return the path
+    of the first GGUF file found (preferring Mistral if available).
+    """
+    import os
+    import glob
+    this_dir = os.path.dirname(os.path.abspath(__file__))  # core/routing
+    # Go up two directories to reach the project root
+    project_root = os.path.dirname(os.path.dirname(this_dir))
+    model_dir = os.path.join(project_root, "model")
+    if os.path.isdir(model_dir):
+        gguf_files = glob.glob(os.path.join(model_dir, "*.gguf"))
+        if gguf_files:
+            # Prefer Mistral model if present
+            for f in gguf_files:
+                if "mistral" in os.path.basename(f).lower():
+                    return f
+            # Otherwise return the first one
+            return gguf_files[0]
+    return ""
+
+
+class FallbackBackendWrapper(LLMBackend):
+    """
+    Wraps cloud-based LLMBackends. If an API call fails due to connection issues,
+    rate limits (HTTP 429), or authentication failures, it dynamically falls back
+    to the local LLM backend.
+    """
+    def __init__(self, primary_backend: LLMBackend, router: "ModelRouter"):
+        self.primary = primary_backend
+        self.router = router
+        self._local_backend = None
+
+    @property
+    def supports_large_context(self) -> bool:
+        return self.primary.supports_large_context
+
+    @property
+    def supports_vision(self) -> bool:
+        return self.primary.supports_vision
+
+    @property
+    def model(self) -> str:
+        return getattr(self.primary, "model", "")
+
+    @model.setter
+    def model(self, value: str):
+        if hasattr(self.primary, "model"):
+            self.primary.model = value
+
+    def _get_local_backend(self) -> LLMBackend:
+        if self._local_backend is not None:
+            return self._local_backend
+
+        cfg = self.router.config
+        le_cfg = cfg.get("local_embedded", {})
+        o_cfg = cfg.get("ollama", {})
+
+        import os
+        model_path = le_cfg.get("model_path", "")
+        if not (model_path and os.path.exists(model_path)):
+            model_path = get_default_local_model_path()
+
+        if model_path and os.path.exists(model_path):
+            self._local_backend = LocalEmbeddedBackend(
+                model_path=model_path,
+                context_length=le_cfg.get("context_length", 4096),
+                gpu_layers=le_cfg.get("gpu_layers", -1),
+            )
+        else:
+            url = self.router.settings.ollama_url() or "http://127.0.0.1:11434"
+            self._local_backend = OllamaBackend(
+                model=o_cfg.get("model", "codestral:22b"),
+                url=url,
+            )
+        return self._local_backend
+
+    def chat(self, messages: list, force_json: bool = False, message: str = "Thinking...") -> str:
+        try:
+            return self.primary.chat(messages, force_json, message)
+        except Exception as e:
+            print(f"\n  [API Fallback] Cloud backend failed: {e}")
+            print("  [API Fallback] Attempting to connect directly to local LLM backend...")
+            try:
+                local_b = self._get_local_backend()
+                return local_b.chat(messages, force_json, f"[Fallback] {message}")
+            except Exception as local_err:
+                print(f"  [API Fallback Error] Local backend fallback failed: {local_err}")
+                raise e
+
+    def embed(self, text: str) -> list:
+        try:
+            return self.primary.embed(text)
+        except Exception as e:
+            try:
+                local_b = self._get_local_backend()
+                return local_b.embed(text)
+            except Exception:
+                raise e
+
+    def chat_with_images(self, messages: list, image_paths: list, message: str = "Analyzing image...") -> str:
+        try:
+            return self.primary.chat_with_images(messages, image_paths, message)
+        except Exception as e:
+            print(f"\n  [API Fallback] Cloud vision failed: {e}")
+            try:
+                local_b = self._get_local_backend()
+                if local_b.supports_vision:
+                    return local_b.chat_with_images(messages, image_paths, message)
+                else:
+                    print("  [API Fallback] Local backend does not support vision. Retrying chat without images...")
+                    return local_b.chat(messages, False, message)
+            except Exception:
+                raise e
 
 
 class ModelRouter:
@@ -139,8 +257,23 @@ class ModelRouter:
                 api_key=api_key,
                 chat_url=s.provider_chat_url("openai"),
             )
+        elif backend_type == "local_embedded":
+            le_cfg = self.config.get("local_embedded", {})
+            model_path = le_cfg.get("model_path", "")
+            if not (model_path and os.path.exists(model_path)):
+                model_path = get_default_local_model_path()
+            backend = LocalEmbeddedBackend(
+                model_path=model_path,
+                context_length=le_cfg.get("context_length", 4096),
+                gpu_layers=le_cfg.get("gpu_layers", -1),
+            )
         else:
             raise ValueError(f"Unknown backend type: {backend_type}")
+
+        # Wrap cloud backends in a FallbackBackendWrapper for resilience
+        cloud_types = ("openrouter", "claude", "gemini", "openai")
+        if backend_type in cloud_types:
+            backend = FallbackBackendWrapper(backend, self)
 
         self._cache[role_key] = backend
         return backend
@@ -175,5 +308,11 @@ class ModelRouter:
                 chat_url=kwargs["chat_url"],
                 site_url=kwargs.get("site_url", ""),
                 app_name=kwargs.get("app_name", "NukeAgent"),
+            )
+        if choice == "local_embedded":
+            return LocalEmbeddedBackend(
+                model_path=kwargs.get("model_path", ""),
+                context_length=kwargs.get("context_length", 4096),
+                gpu_layers=kwargs.get("gpu_layers", -1),
             )
         raise ValueError(f"Unknown CLI backend: {choice}")

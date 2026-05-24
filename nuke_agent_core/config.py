@@ -72,6 +72,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "model": "gpt-4o",
         "api_key_env": "OPENAI_API_KEY",
     },
+    "local_embedded": {
+        "model_path": "",
+        "context_length": 4096,
+        "gpu_layers": -1,
+    },
     "comfyui": {
         "enabled": False,
         "autodetect": True,

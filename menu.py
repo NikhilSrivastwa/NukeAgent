@@ -8,10 +8,32 @@ import nuke
 import os
 import sys
 
-# Ensure this repository directory is in Python path
+# Ensure this repository directory and its bundled site-packages are in Python path
 repo_dir = os.path.dirname(os.path.abspath(__file__))
+
+# Dynamically load the version-specific site-packages matching Nuke's embedded Python version
+major_minor = f"{sys.version_info.major}.{sys.version_info.minor}"
+site_packages_dir = os.path.join(repo_dir, "site-packages", "win64", major_minor)
+if not os.path.isdir(site_packages_dir):
+    # Fallback to the default top-level site-packages
+    site_packages_dir = os.path.join(repo_dir, "site-packages")
+
+# Insert version-specific site-packages at the front to take precedence
+if os.path.isdir(site_packages_dir):
+    while site_packages_dir in sys.path:
+        sys.path.remove(site_packages_dir)
+    sys.path.insert(0, site_packages_dir)
+
+# Clean up top-level site-packages from sys.path if we are not on Python 3.12,
+# to prevent incompatible CP312 binaries from shadowing the CP311 ones.
+top_site_packages = os.path.join(repo_dir, "site-packages")
+if major_minor != "3.12" and os.path.isdir(top_site_packages):
+    while top_site_packages in sys.path:
+        sys.path.remove(top_site_packages)
+    sys.path.append(top_site_packages)
+
 if repo_dir not in sys.path:
-    sys.path.append(repo_dir)
+    sys.path.insert(1, repo_dir)
 
 # 1. Start event bridge server (nuke_bridge.py)
 try:

@@ -26,6 +26,16 @@ import queue
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 
+# Dynamic PySide import for GUI components
+try:
+    from PySide2 import QtCore, QtGui, QtWidgets
+except ImportError:
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+    except ImportError:
+        QtCore, QtGui, QtWidgets = None, None, None
+
+
 # ── Config ──────────────────────────────────────────────────────────────────
 HOST   = "127.0.0.1"
 PORT   = 9876
@@ -492,6 +502,19 @@ def _cmd_run_python(params):
         
         try:
             with SafeGUIContext(stdout_capture, stderr_capture):
+                # Custom secure __import__ wrapper to allow whitelisted imports
+                def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+                    allowed_imports = {
+                        "nuke", "nukescripts", "json", "math", "random",
+                        "time", "datetime", "re", "collections", "functools",
+                        "itertools", "copy", "os", "glob", "pathlib"
+                    }
+                    root_module = name.split('.')[0]
+                    if root_module not in allowed_imports:
+                        raise ImportError(f"Import of module '{name}' is blocked for safety.")
+                    import builtins
+                    return builtins.__import__(name, globals, locals, fromlist, level)
+
                 # Restrict __builtins__ to safe subset — prevent import/eval/exec bypass
                 _safe_builtins = {
                     k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
@@ -528,6 +551,7 @@ def _cmd_run_python(params):
                     if (k in __builtins__ if isinstance(__builtins__, dict)
                         else hasattr(__builtins__, k))
                 }
+                _safe_builtins["__import__"] = safe_import
                 exec(compile(code, "<mcp>", "exec"), {"nuke": nuke, "__builtins__": _safe_builtins}, local_ns)
             undo.end()
         except Exception as e:
@@ -551,39 +575,222 @@ def _cmd_run_python(params):
         sys.stderr = old_stderr
 
 
+# ── Custom Python Script Coder Window with Syntax Highlighting ────────────────
+
+_coder_window = None
+
+class PythonSyntaxHighlighter(QtGui.QSyntaxHighlighter):
+    def __init__(self, parent=None):
+        super(PythonSyntaxHighlighter, self).__init__(parent)
+        self.highlightingRules = []
+
+        # Keyword formatting
+        keywordFormat = QtGui.QTextCharFormat()
+        keywordFormat.setForeground(QtGui.QColor("#569CD6")) # Visual Studio Code blue
+        keywordFormat.setFontWeight(QtGui.QFont.Bold)
+        keywords = [
+            "and", "as", "assert", "async", "await", "break", "class", "continue",
+            "def", "del", "elif", "else", "except", "finally", "for", "from",
+            "global", "if", "import", "in", "is", "lambda", "nonlocal", "not",
+            "or", "pass", "raise", "return", "try", "while", "with", "yield",
+            "True", "False", "None"
+        ]
+        for word in keywords:
+            rule = (QtCore.QRegularExpression(r"\b" + word + r"\b"), keywordFormat)
+            self.highlightingRules.append(rule)
+
+        # Builtins / Nuke modules formatting
+        builtinFormat = QtGui.QTextCharFormat()
+        builtinFormat.setForeground(QtGui.QColor("#4EC9B0")) # Teal
+        builtins = ["print", "len", "range", "str", "int", "float", "list", "dict", "set", "tuple", "nuke", "nukescripts"]
+        for word in builtins:
+            rule = (QtCore.QRegularExpression(r"\b" + word + r"\b"), builtinFormat)
+            self.highlightingRules.append(rule)
+
+        # String formatting
+        stringFormat = QtGui.QTextCharFormat()
+        stringFormat.setForeground(QtGui.QColor("#CE9178")) # Orange-brown
+        self.highlightingRules.append((QtCore.QRegularExpression(r'"[^"\\]*(\\.[^"\\]*)*"'), stringFormat))
+        self.highlightingRules.append((QtCore.QRegularExpression(r"'[^'\\]*(\\.[^'\\]*)*'"), stringFormat))
+
+        # Comment formatting
+        commentFormat = QtGui.QTextCharFormat()
+        commentFormat.setForeground(QtGui.QColor("#6A9955")) # Green
+        self.highlightingRules.append((QtCore.QRegularExpression(r"#[^\n]*"), commentFormat))
+
+        # Number formatting
+        numberFormat = QtGui.QTextCharFormat()
+        numberFormat.setForeground(QtGui.QColor("#B5CEA8")) # Light green
+        self.highlightingRules.append((QtCore.QRegularExpression(r"\b[0-9]+\b"), numberFormat))
+
+        # Function formatting
+        functionFormat = QtGui.QTextCharFormat()
+        functionFormat.setForeground(QtGui.QColor("#DCDCAA")) # Yellowish
+        self.highlightingRules.append((QtCore.QRegularExpression(r"\b[A-Za-z0-9_]+(?=\()"), functionFormat))
+
+    def highlightBlock(self, text):
+        for expression, format in self.highlightingRules:
+            matchIterator = expression.globalMatch(text)
+            while matchIterator.hasNext():
+                match = matchIterator.next()
+                self.setFormat(match.capturedStart(), match.capturedLength(), format)
+
+
+class PythonCoderWindow(QtWidgets.QDialog):
+    def __init__(self, code="", parent=None):
+        super(PythonCoderWindow, self).__init__(parent)
+        self.setWindowTitle("NukeAgent — Python Script Coder")
+        self.resize(700, 500)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #1f1f22;
+                color: #e2e2e7;
+                font-family: 'Segoe UI', Arial, sans-serif;
+            }
+            QPlainTextEdit {
+                background-color: #1e1e1e;
+                color: #d4d4d4;
+                font-family: 'Consolas', 'Courier New', monospace;
+                font-size: 11pt;
+                border: 1px solid #333333;
+                border-radius: 4px;
+                padding: 8px;
+            }
+            QPushButton {
+                background-color: #3e3e42;
+                color: #ffffff;
+                border: none;
+                border-radius: 4px;
+                padding: 6px 16px;
+                font-weight: bold;
+            }
+            QPushButton:hover { background-color: #4e4e52; }
+            QPushButton#run_btn {
+                background-color: #e66700;
+            }
+            QPushButton#run_btn:hover { background-color: #ff7d1a; }
+            QLabel {
+                font-size: 10pt;
+                color: #a0a0a5;
+            }
+        """)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        
+        self.label = QtWidgets.QLabel("Review and execute your Nuke Python script below:")
+        layout.addWidget(self.label)
+
+        self.editor = QtWidgets.QPlainTextEdit()
+        self.editor.setPlainText(code)
+        layout.addWidget(self.editor)
+
+        # Set syntax highlighter
+        self.highlighter = PythonSyntaxHighlighter(self.editor.document())
+
+        # Buttons
+        btn_layout = QtWidgets.QHBoxLayout()
+        
+        self.run_btn = QtWidgets.QPushButton("Run Code")
+        self.run_btn.setObjectName("run_btn")
+        self.run_btn.clicked.connect(self.run_code)
+        
+        self.clear_btn = QtWidgets.QPushButton("Clear")
+        self.clear_btn.clicked.connect(lambda: self.editor.clear())
+        
+        self.close_btn = QtWidgets.QPushButton("Close")
+        self.close_btn.clicked.connect(self.close)
+
+        btn_layout.addWidget(self.run_btn)
+        btn_layout.addWidget(self.clear_btn)
+        btn_layout.addStretch(1)
+        btn_layout.addWidget(self.close_btn)
+        
+        layout.addLayout(btn_layout)
+
+        # Output box for feedback
+        self.output_lbl = QtWidgets.QLabel("Execution Output:")
+        layout.addWidget(self.output_lbl)
+        
+        self.output_box = QtWidgets.QPlainTextEdit()
+        self.output_box.setReadOnly(True)
+        self.output_box.setFixedHeight(100)
+        self.output_box.setStyleSheet("background-color: #151515; border-color: #222222; font-size: 10pt;")
+        layout.addWidget(self.output_box)
+
+    def run_code(self):
+        code = self.editor.toPlainText()
+        self.output_box.clear()
+        self.output_box.appendPlainText("Executing...\n")
+        
+        import io
+        import sys
+        import traceback
+        
+        stdout_capture = io.StringIO()
+        stderr_capture = io.StringIO()
+        old_stdout = sys.stdout
+        old_stderr = sys.stderr
+        
+        try:
+            sys.stdout = stdout_capture
+            sys.stderr = stderr_capture
+            
+            # Execute with nuke in namespace
+            undo = nuke.Undo("Script Coder Run")
+            undo.begin()
+            try:
+                exec(compile(code, "<coder>", "exec"), {"nuke": nuke})
+                undo.end()
+                self.output_box.appendPlainText("Execution completed successfully.")
+            except Exception as e:
+                undo.cancel()
+                self.output_box.appendPlainText(f"Error: {e}\n\n{traceback.format_exc()}")
+        finally:
+            sys.stdout = old_stdout
+            sys.stderr = old_stderr
+            
+        out = stdout_capture.getvalue()
+        err = stderr_capture.getvalue()
+        if out:
+            self.output_box.appendPlainText(f"Stdout:\n{out}")
+        if err:
+            self.output_box.appendPlainText(f"Stderr:\n{err}")
+
+
 def _cmd_write_script_editor(params):
     code = params.get("code")
     if not code:
         raise ValueError("'code' is required")
         
-    try:
-        from PySide2 import QtWidgets
-    except ImportError:
-        try:
-            from PySide6 import QtWidgets
-        except ImportError:
-            raise ImportError("PySide2 or PySide6 is required to write to Nuke's Script Editor.")
-
-    found = None
-    for w in QtWidgets.QApplication.allWidgets():
-        if w.inherits("QPlainTextEdit") and not w.isReadOnly():
-            p = w.parent()
-            is_script_editor = False
-            while p:
-                class_name = p.metaObject().className().lower()
-                if "scripteditor" in class_name:
-                    is_script_editor = True
-                    break
-                p = p.parent()
-            if is_script_editor:
-                found = w
+    global _coder_window
+    
+    def show_window():
+        global _coder_window
+        if QtWidgets is None:
+            raise ImportError("PySide widgets not available.")
+            
+        parent = None
+        for widget in QtWidgets.QApplication.topLevelWidgets():
+            if widget.metaObject().className() == "Foundry::UI::MainWindow":
+                parent = widget
                 break
                 
-    if found:
-        found.setPlainText(code)
-        return "Successfully wrote code to Nuke Script Editor input pane."
-    else:
-        raise RuntimeError("Nuke Script Editor panel not found. Please open the Script Editor panel in Nuke first.")
+        if _coder_window is not None:
+            try:
+                _coder_window.close()
+            except Exception:
+                pass
+                
+        _coder_window = PythonCoderWindow(code, parent=parent)
+        _coder_window.show()
+        _coder_window.raise_()
+        return "Opened Python Script Coder window in Nuke."
+        
+    result, error = _run_in_main_thread(show_window)
+    if error:
+        return {"error": error}
+    return result
+
 
 
 def _cmd_save_workflow_template(params):

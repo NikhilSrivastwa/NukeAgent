@@ -5,7 +5,7 @@ import json
 from typing import Any, Dict, List, Tuple, Union
 
 from ..executor import ToolExecutor
-from ..json_parser import validate_tool_call
+from ..json_parser import validate_tool_call, extract_json
 from ..routing.router import AgentRole
 from .base import AgentBase
 
@@ -90,9 +90,13 @@ class ValidatorAgent(AgentBase):
         ]
         try:
             raw = self.backend.chat(messages, force_json=True, message="Validating...")
-            data = json.loads(raw)
+            data, err = extract_json(raw)
+            if data is None:
+                return False, f"Validator LLM output parsing failed: {err}. Raw response: {raw}"
+            if not isinstance(data, dict):
+                return False, f"Validator LLM output is not a JSON object. Raw response: {raw}"
             if data.get("approve") is True:
                 return True, data.get("reason", "approved")
             return False, data.get("reason", "validator rejected")
-        except (json.JSONDecodeError, KeyError, TypeError) as e:
-            return False, f"Validator LLM output parsing failed: {e}. Raw response: {raw if 'raw' in locals() else 'None'}"
+        except Exception as e:
+            return False, f"Validator execution failed: {e}. Raw response: {raw if 'raw' in locals() else 'None'}"

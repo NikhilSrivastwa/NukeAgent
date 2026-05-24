@@ -7,6 +7,40 @@ and fallback interactive prompts for backend selection, mode, and orchestration 
 
 import os
 import sys
+
+# Reconfigure stdout/stderr to UTF-8 on Windows to prevent UnicodeEncodeError on box-drawing/emojis
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except AttributeError:
+        pass
+
+# Ensure local version-specific site-packages is in sys.path
+repo_dir = os.path.dirname(os.path.abspath(__file__))
+major_minor = f"{sys.version_info.major}.{sys.version_info.minor}"
+site_packages_dir = os.path.join(repo_dir, "site-packages", "win64", major_minor)
+if not os.path.isdir(site_packages_dir):
+    # Fallback to the default top-level site-packages
+    site_packages_dir = os.path.join(repo_dir, "site-packages")
+
+# Insert version-specific site-packages at the front to take precedence
+if os.path.isdir(site_packages_dir):
+    while site_packages_dir in sys.path:
+        sys.path.remove(site_packages_dir)
+    sys.path.insert(0, site_packages_dir)
+
+# Clean up top-level site-packages from sys.path if we are not on Python 3.12,
+# to prevent incompatible CP312 binaries from shadowing the CP311 ones.
+top_site_packages = os.path.join(repo_dir, "site-packages")
+if major_minor != "3.12" and os.path.isdir(top_site_packages):
+    while top_site_packages in sys.path:
+        sys.path.remove(top_site_packages)
+    sys.path.append(top_site_packages)
+
+if repo_dir not in sys.path:
+    sys.path.insert(1, repo_dir)
+
 import logging
 import httpx
 
@@ -16,7 +50,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 from nuke_agent_core.cli import parse_args, resolve_config_path, load_config_from_args, augment_prompt_with_images
 from nuke_agent_core.factory import build_from_config, build_from_backend
 from nuke_agent_core.routing.router import AgentRole, ModelRouter
-from nuke_agent_core.backend import OllamaBackend, ClaudeBackend, GeminiBackend, OpenAIBackend, OpenRouterBackend
+from nuke_agent_core.backend import OllamaBackend, ClaudeBackend, GeminiBackend, OpenAIBackend, OpenRouterBackend, LocalEmbeddedBackend
 
 
 def check_comfy_health(args):
@@ -46,8 +80,9 @@ def prompt_for_backend():
     print("  3. Claude (Anthropic)")
     print("  4. OpenAI")
     print("  5. OpenRouter")
+    print("  6. Local Embedded (Direct GGUF without Ollama)")
 
-    choice = input("\nChoice (1-5) > ").strip()
+    choice = input("\nChoice (1-6) > ").strip()
 
     if choice == "1":
         url = input("Ollama URL (default: http://127.0.0.1:11434) > ").strip() or "http://127.0.0.1:11434"
@@ -93,6 +128,18 @@ def prompt_for_backend():
             api_key = input("OpenRouter API Key > ").strip()
         model = input("OpenRouter Model (default: openai/gpt-oss-120b:free) > ").strip() or "openai/gpt-oss-120b:free"
         backend = OpenRouterBackend(model=model, api_key=api_key, chat_url="https://openrouter.ai/api/v1/chat/completions")
+
+    elif choice == "6":
+        model_path = input("Path to .gguf model file > ").strip()
+        gpu_layers = input("GPU offload layers (default: -1 for all, 0 for CPU only) > ").strip()
+        gpu_layers = int(gpu_layers) if gpu_layers else -1
+        context_length = input("Context length (default: 4096) > ").strip()
+        context_length = int(context_length) if context_length else 4096
+        backend = LocalEmbeddedBackend(
+            model_path=model_path,
+            context_length=context_length,
+            gpu_layers=gpu_layers,
+        )
 
     else:
         print("Invalid choice. Exiting.")

@@ -60,6 +60,20 @@ class TFIDFVectorizer:
         return dot_product
 
 
+_local_embedding_model = None
+
+def get_local_embedding(text: str) -> Optional[List[float]]:
+    global _local_embedding_model
+    try:
+        if _local_embedding_model is None:
+            from sentence_transformers import SentenceTransformer
+            # Using a very small, lightweight, and fast model suitable for local TD workflows
+            _local_embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+        return [float(x) for x in _local_embedding_model.encode(text)]
+    except Exception:
+        return None
+
+
 class VectorStore:
     def __init__(self, docs_dir: str, backend: Any):
         self.docs_dir = docs_dir
@@ -129,14 +143,37 @@ class VectorStore:
             logger.info("Docs directory %s does not exist. VectorStore initialized empty.", self.docs_dir)
             return
 
+        # Determine the active model name to check for cache validity
+        active_model_name = "tfidf"
+        try:
+            # Dry run to check if SentenceTransformer is available
+            from sentence_transformers import SentenceTransformer
+            active_model_name = "sentence_transformers:all-MiniLM-L6-v2"
+        except Exception:
+            if hasattr(self.backend, "model") and self.backend.model:
+                active_model_name = f"backend:{self.backend.model}"
+            elif self.backend:
+                active_model_name = f"backend:{type(self.backend).__name__}"
+
         # 1. Load cached embeddings if file exists
-        cache_data = {"hashes": {}, "embeddings": []}
+        cache_data = {"hashes": {}, "embeddings": [], "model_name": ""}
         if os.path.exists(self.cache_path):
             try:
                 with open(self.cache_path, "r", encoding="utf-8") as f:
                     cache_data = json.load(f)
             except Exception as e:
                 logger.warning("Failed to load embeddings cache: %s", e)
+
+        # Invalidate cached embeddings if the model changed
+        cached_model = cache_data.get("model_name", "")
+        if cached_model != active_model_name:
+            logger.info("Embedding model changed from '%s' to '%s'. Re-computing all embeddings...", cached_model, active_model_name)
+            hashes = {}
+            embeddings_cache = []
+            cache_dirty = True
+        else:
+            hashes = cache_data.get("hashes", {})
+            embeddings_cache = cache_data.get("embeddings", [])
 
         # 2. Get list of markdown files
         md_files = [os.path.join(self.docs_dir, f) for f in os.listdir(self.docs_dir) 
@@ -169,8 +206,8 @@ class VectorStore:
                 
                 # Compute embeddings for these new chunks
                 for chunk in chunks:
-                    embedding = None
-                    if hasattr(self.backend, "embed"):
+                    embedding = get_local_embedding(chunk["content"])
+                    if embedding is None and hasattr(self.backend, "embed"):
                         try:
                             embedding = self.backend.embed(chunk["content"])
                         except Exception as e:
@@ -196,6 +233,7 @@ class VectorStore:
         if cache_dirty:
             cache_to_save = {
                 "hashes": new_hashes,
+                "model_name": active_model_name,
                 "embeddings": [
                     {
                         "file": c["file"],
@@ -238,9 +276,11 @@ class VectorStore:
             return []
 
         # If semantic search is enabled, try to embed the query
-        if self.use_semantic and hasattr(self.backend, "embed"):
+        if self.use_semantic:
             try:
-                query_emb = self.backend.embed(query)
+                query_emb = get_local_embedding(query)
+                if query_emb is None and hasattr(self.backend, "embed"):
+                    query_emb = self.backend.embed(query)
                 if query_emb:
                     scores = []
                     for chunk in self.chunks:

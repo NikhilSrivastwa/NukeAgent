@@ -12,6 +12,7 @@ import re
 import sys
 import os
 import traceback
+import threading
 try:
     import nuke
 except ImportError:
@@ -103,72 +104,34 @@ def get_nuke_main_window():
     return None
 
 
-def gui_consent_callback(tool_data) -> str:
-    """
-    Prompts user for consent on Nuke's main thread when tools are proposed in Copilot mode.
-    Returns 'yes' or 'no'.
-    """
-    if not tool_data:
-        return "no"
-
-    def show_confirm():
-        parent = get_nuke_main_window()
-
-        actions = []
-        is_replay = False
-        if isinstance(tool_data, list):
-            for c in tool_data:
-                actions.append(f"• {c.get('tool')}: {c.get('params')}")
-        else:
-            if tool_data.get("tool") == "replay_workflow":
-                is_replay = True
-            else:
-                actions.append(f"• {tool_data.get('tool')}: {tool_data.get('params')}")
-
-        actions_str = "\n".join(actions)
-
-        msg = QtWidgets.QMessageBox(parent)
-        if is_replay:
-            params = tool_data.get("params", {})
-            msg.setWindowTitle("Replay Past Workflow?")
-            msg.setIcon(QtWidgets.QMessageBox.Question)
-            msg.setText(f"It looks like you want to execute a past workflow:\n\n"
-                        f"<b>Goal</b>: {params.get('goal')}\n"
-                        f"<b>Summary</b>: {params.get('summary')}")
-            msg.setInformativeText("Would you like to replay this past workflow?")
-        else:
-            msg.setWindowTitle("Approve Execution?")
-            msg.setIcon(QtWidgets.QMessageBox.Question)
-            msg.setText("NukeAgent is proposing to execute commands inside your Nuke script:")
-            msg.setInformativeText(actions_str)
-
-        msg.setStandardButtons(QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-        msg.setDefaultButton(QtWidgets.QMessageBox.Yes)
-        msg.setStyleSheet("background-color: #282828; color: #e0e0e0;")
-
-        ret = msg.exec_()
-        return "yes" if ret == QtWidgets.QMessageBox.Yes else "no"
-
-    if not nuke:
-        return "yes"
-    return nuke.executeInMainThreadWithResult(show_confirm)
-
-
 # ── Background Worker Thread ──────────────────────────────────────────────────
 class AgentWorker(QtCore.QThread):
     finished_signal    = QtCore.Signal(str)
     error_signal       = QtCore.Signal(str)
     intermediate_signal = QtCore.Signal(str)
+    consent_requested_signal = QtCore.Signal(object)
 
     def __init__(self, orchestrator, user_msg: str):
         super(AgentWorker, self).__init__()
         self.orchestrator = orchestrator
         self.user_msg = user_msg
+        
+        self.consent_event = threading.Event()
+        self.consent_response = "no"
 
-        self.orchestrator.manager.consent_callback = gui_consent_callback
+        self.orchestrator.manager.consent_callback = self.worker_consent_callback
         self.orchestrator.manager.intermediate_callback = (
             lambda text: self.intermediate_signal.emit(text)
         )
+
+    def worker_consent_callback(self, tool_data) -> str:
+        self.consent_event.clear()
+        self.consent_response = "no"
+        self.consent_requested_signal.emit(tool_data)
+        
+        # Block worker thread until GUI thread sets the event
+        self.consent_event.wait()
+        return self.consent_response
 
     def run(self):
         try:
@@ -420,6 +383,63 @@ class NukeAgentChatPanel(QtWidgets.QWidget):
         self.chat_history.setOpenExternalLinks(True)
         main_layout.addWidget(self.chat_history)
 
+        # ── Consent Widget (Visible only when waiting for approval) ───────────
+        self.waiting_for_consent = False
+        self.consent_widget = QtWidgets.QWidget(self)
+        self.consent_widget.setVisible(False)
+        self.consent_widget.setStyleSheet("""
+            QWidget {
+                background-color: #262629;
+                border: 1px solid #3a3a3d;
+                border-radius: 6px;
+            }
+            QLabel {
+                font-weight: bold;
+                color: #ff8800;
+                background-color: transparent;
+            }
+        """)
+        consent_layout = QtWidgets.QHBoxLayout(self.consent_widget)
+        consent_layout.setContentsMargins(8, 8, 8, 8)
+        consent_layout.setSpacing(8)
+
+        self.consent_lbl = QtWidgets.QLabel("Approve tool execution?", self.consent_widget)
+        consent_layout.addWidget(self.consent_lbl, 1)
+
+        self.approve_btn = QtWidgets.QPushButton("Approve (Yes)", self.consent_widget)
+        self.approve_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #2e7d32;
+                color: white;
+                font-weight: bold;
+                border: none;
+                border-radius: 4px;
+                padding: 6px 12px;
+            }
+            QPushButton:hover { background-color: #388e3c; }
+            QPushButton:pressed { background-color: #1b5e20; }
+        """)
+        self.approve_btn.clicked.connect(self.approve_action)
+        consent_layout.addWidget(self.approve_btn)
+
+        self.deny_btn = QtWidgets.QPushButton("Deny (No)", self.consent_widget)
+        self.deny_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #c62828;
+                color: white;
+                font-weight: bold;
+                border: none;
+                border-radius: 4px;
+                padding: 6px 12px;
+            }
+            QPushButton:hover { background-color: #d32f2f; }
+            QPushButton:pressed { background-color: #b71c1c; }
+        """)
+        self.deny_btn.clicked.connect(self.deny_action)
+        consent_layout.addWidget(self.deny_btn)
+
+        main_layout.addWidget(self.consent_widget)
+
         # ── Input Area ────────────────────────────────────────────────────────
         input_layout = QtWidgets.QHBoxLayout()
         input_layout.setSpacing(8)
@@ -540,6 +560,23 @@ class NukeAgentChatPanel(QtWidgets.QWidget):
                 "Click ⚙ to configure your API key.</span>"
             )
             return
+
+        if self.waiting_for_consent:
+            user_text = self.input_box.toPlainText().strip().lower()
+            self.input_box.clear()
+            if user_text in ("yes", "y", "approve", "ok", "go"):
+                self.approve_action()
+            elif user_text in ("no", "n", "deny", "cancel", "stop"):
+                self.deny_action()
+            else:
+                self.chat_history.append(
+                    "<div style='color:#a0a0a5; font-size:9pt; margin:4px 0;'>"
+                    "⚠ Please click Approve/Deny or type 'yes'/'no'."
+                    "</div>"
+                )
+                self.chat_history.moveCursor(QtGui.QTextCursor.End)
+            return
+
         if self.worker and self.worker.isRunning():
             return
 
@@ -565,6 +602,7 @@ class NukeAgentChatPanel(QtWidgets.QWidget):
         self.worker.finished_signal.connect(self.on_worker_finished)
         self.worker.error_signal.connect(self.on_worker_error)
         self.worker.intermediate_signal.connect(self.on_intermediate_msg)
+        self.worker.consent_requested_signal.connect(self.on_consent_requested)
         self.worker.start()
 
     def on_intermediate_msg(self, text: str):
@@ -582,6 +620,59 @@ class NukeAgentChatPanel(QtWidgets.QWidget):
         )
         self.chat_history.moveCursor(QtGui.QTextCursor.End)
         self._reset_ui_state()
+
+    def on_consent_requested(self, tool_data):
+        self.waiting_for_consent = True
+        self.consent_widget.setVisible(True)
+
+        # Format tool calls for display in chat
+        actions = []
+        if isinstance(tool_data, list):
+            for c in tool_data:
+                actions.append(f"• <b>{c.get('tool')}</b>: {c.get('params')}")
+        else:
+            actions.append(f"• <b>{tool_data.get('tool')}</b>: {tool_data.get('params')}")
+        actions_str = "<br>".join(actions)
+
+        msg = (
+            f"<b>[Pending Approval]</b> NukeAgent is proposing tool execution:<br>"
+            f"{actions_str}<br><br>"
+            f"<i>Do you approve execution? (Click buttons below or type 'yes'/'no' in chat)</i>"
+        )
+        self.chat_history.append(format_chat_bubble("Agent", msg))
+        self.chat_history.moveCursor(QtGui.QTextCursor.End)
+
+        # Enable input so user can type yes/no, and focus
+        self.input_box.setEnabled(True)
+        self.send_btn.setEnabled(True)
+        self.input_box.setPlaceholderText("Type 'yes' or 'no' to approve/deny...")
+        self.input_box.setFocus()
+
+    def approve_action(self):
+        if self.worker:
+            self.worker.consent_response = "yes"
+            self.worker.consent_event.set()
+        self._hide_consent()
+        self.chat_history.append("<div style='color:#4caf50; font-size:9pt; margin:4px 0;'>✓ Approved execution.</div>")
+        self.chat_history.moveCursor(QtGui.QTextCursor.End)
+
+    def deny_action(self):
+        if self.worker:
+            self.worker.consent_response = "no"
+            self.worker.consent_event.set()
+        self._hide_consent()
+        self.chat_history.append("<div style='color:#f44336; font-size:9pt; margin:4px 0;'>✗ Denied execution.</div>")
+        self.chat_history.moveCursor(QtGui.QTextCursor.End)
+
+    def _hide_consent(self):
+        self.waiting_for_consent = False
+        self.consent_widget.setVisible(False)
+        self.input_box.setPlaceholderText("Ask NukeAgent something…  (Shift+Enter for newline)")
+        
+        # If worker is still running, keep input disabled so they can't interrupt
+        if self.worker and self.worker.isRunning():
+            self.input_box.setEnabled(False)
+            self.send_btn.setEnabled(False)
 
     def abort_worker(self):
         if self.worker and self.worker.isRunning():
